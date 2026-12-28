@@ -1,0 +1,15 @@
+
+{
+  "id": "/",
+  "name": "HUB PLAY",
+  "short_name": "HUB PLAY",
+  "description": "Sua central pessoal de vídeos e músicas.",
+  "lang": "pt-BR",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#080D18",
+  "theme_color": "#080D18",
+  "categories": ["entertainment", "multimedia"]
+}

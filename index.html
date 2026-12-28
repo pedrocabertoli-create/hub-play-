@@ -1,0 +1,190 @@
+
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#080D18">
+
+  <title>HUB PLAY | Sua Central de Mídia</title>
+
+  <link rel="stylesheet" href="style.css">
+  <link rel="manifest" href="manifest.json">
+</head>
+
+<body>
+
+  <div id="app">
+    <aside class="sidebar">
+      <div class="logo">
+        <span>▶</span> HUB <strong>PLAY</strong>
+      </div>
+
+      <p class="subtitle">Sua central de entretenimento</p>
+
+      <nav>
+        <button class="nav-item active" data-page="inicio">⌂ Início</button>
+        <button class="nav-item" data-page="videos">▣ Vídeos</button>
+        <button class="nav-item" data-page="musicas">♫ Músicas</button>
+        <button class="nav-item" data-page="baixar">↓ Baixar por link</button>
+        <button class="nav-item" data-page="downloads">▤ Downloads</button>
+        <button class="nav-item" data-page="favoritos">★ Favoritos</button>
+        <button class="nav-item" data-page="historico">◷ Histórico</button>
+        <button class="nav-item" data-page="configuracoes">⚙ Configurações</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <span>●</span> HUB PLAY
+        <small>Sua biblioteca pessoal</small>
+      </div>
+    </aside>
+
+    <main class="main-content">
+
+      <header class="topbar">
+        <input type="search" id="search"
+          placeholder="Pesquisar vídeos, músicas ou artistas...">
+
+        <div class="profile">P</div>
+      </header>
+
+      <section id="inicio" class="page active">
+        <div class="hero">
+          <div>
+            <span class="hero-label">BEM-VINDO AO</span>
+            <h1>HUB <strong>PLAY</strong></h1>
+            <p>Seu universo de vídeos e músicas em um só lugar.</p>
+            <button class="primary-button" data-go="videos">
+              ▶ Explorar biblioteca
+            </button>
+          </div>
+        </div>
+
+        <div class="quick-access">
+          <button class="quick-card" data-go="videos">
+            🎬 <span>Meus vídeos</span>
+            <small>Assistir offline</small>
+          </button>
+
+          <button class="quick-card" data-go="musicas">
+            🎵 <span>Minhas músicas</span>
+            <small>Ouvir offline</small>
+          </button>
+
+          <button class="quick-card" data-go="baixar">
+            ⬇ <span>Baixar por link</span>
+            <small>Adicionar conteúdo</small>
+          </button>
+
+          <button class="quick-card" data-go="downloads">
+            📁 <span>Downloads</span>
+            <small>Meus arquivos</small>
+          </button>
+        </div>
+
+        <h2>Minha biblioteca</h2>
+        <div class="empty-state">
+          <div>🎞️</div>
+          <h3>Sua biblioteca está esperando!</h3>
+          <p>Adicione seus vídeos e músicas para começar.</p>
+        </div>
+      </section>
+
+      <section id="videos" class="page">
+        <h1>Meus vídeos</h1>
+        <p>Seus vídeos favoritos em um só lugar.</p>
+        <div class="empty-state">
+          <div>🎬</div>
+          <h3>Nenhum vídeo adicionado</h3>
+        </div>
+      </section>
+
+      <section id="musicas" class="page">
+        <h1>Minhas músicas</h1>
+        <p>Organize e ouça suas músicas.</p>
+        <div class="empty-state">
+          <div>🎵</div>
+          <h3>Nenhuma música adicionada</h3>
+        </div>
+      </section>
+
+      <section id="baixar" class="page">
+        <h1>Baixar por link</h1>
+        <p>Adicione um endereço de uma mídia que permita download.</p>
+
+        <div class="download-box">
+          <label for="mediaUrl">Link do vídeo ou música</label>
+          <input id="mediaUrl" type="url"
+            placeholder="Cole o link aqui...">
+
+          <label for="mediaType">Tipo de conteúdo</label>
+          <select id="mediaType">
+            <option value="video">Vídeo</option>
+            <option value="audio">Música</option>
+          </select>
+
+          <label for="mediaQuality">Qualidade do vídeo</label>
+          <select id="mediaQuality">
+            <option value="720">720p</option>
+          </select>
+
+          <button class="primary-button" id="analyzeButton">
+            Analisar link
+          </button>
+
+          <div id="preview" aria-live="polite"></div>
+        </div>
+      </section>
+
+      <section id="downloads" class="page">
+        <h1>Downloads</h1>
+        <p>Gerencie seus arquivos baixados.</p>
+        <div class="empty-state">
+          <div>📥</div>
+          <h3>Nenhum download realizado</h3>
+        </div>
+      </section>
+
+      <section id="favoritos" class="page">
+        <h1>Meus favoritos</h1>
+        <div class="empty-state">
+          <div>⭐</div>
+          <h3>Nenhum favorito ainda</h3>
+        </div>
+      </section>
+
+      <section id="historico" class="page">
+        <h1>Histórico</h1>
+        <div class="empty-state">
+          <div>🕘</div>
+          <h3>Seu histórico aparecerá aqui.</h3>
+        </div>
+      </section>
+
+      <section id="configuracoes" class="page">
+        <h1>Configurações</h1>
+        <p>Personalize seu HUB PLAY.</p>
+      </section>
+
+      <footer class="player">
+        <div>
+          <strong>HUB PLAY</strong>
+          <small>Nenhuma mídia em reprodução</small>
+        </div>
+        <span>♫</span>
+      </footer>
+
+    </main>
+  </div>
+
+  <script src="script.js"></script>
+  <script>
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./service-worker.js")
+      .catch(error => console.error("Erro offline:", error));
+  });
+}
+</script>
+</body>
+</html>
