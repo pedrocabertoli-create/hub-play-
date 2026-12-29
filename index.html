@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="pt-BR">
 <head>
@@ -10,6 +11,7 @@
   <link rel="stylesheet" href="style.css">
   <link rel="manifest" href="manifest.json">
 
+  <!-- Autenticação Google para conexão com o Drive -->
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 
@@ -179,7 +181,6 @@
   </div>
 
   <script src="script.js"></script>
-
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {
@@ -188,6 +189,5 @@
       });
     }
   </script>
-
 </body>
 </html>
