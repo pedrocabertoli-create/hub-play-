@@ -1,5 +1,4 @@
-
-const CACHE_NAME = "hub-play-v1";
+const CACHE_NAME = "hub-play-v2";
 
 const FILES_TO_CACHE = [
   "./",
@@ -44,10 +43,8 @@ self.addEventListener("fetch", event => {
   if (url.origin !== self.location.origin) return;
 
   event.respondWith(
-    caches.match(event.request).then(cached => {
-      if (cached) return cached;
-
-      return fetch(event.request).then(response => {
+    fetch(event.request)
+      .then(response => {
         if (response.ok) {
           const copy = response.clone();
 
@@ -57,7 +54,9 @@ self.addEventListener("fetch", event => {
         }
 
         return response;
-      });
-    })
+      })
+      .catch(() => {
+        return caches.match(event.request);
+      })
   );
 });
