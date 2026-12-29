@@ -1,89 +1,394 @@
-const $ = selector => document.querySelector(selector);
+
+/* =====================================================
+   HUB PLAY - SCRIPT COMPLETO
+   Google Drive + Biblioteca + Player + Favoritos
+   ===================================================== */
 
 const GOOGLE_CLIENT_ID =
   "525655098434-dq3jtdk25qf991hoqj4jmuele6coeusp.apps.googleusercontent.com";
 
-const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+const DRIVE_SCOPE =
+  "https://www.googleapis.com/auth/drive.file";
 
-const FOLDER_NAME = "HUB PLAY";
-const DATA_FILE_NAME = "hub-play-data.json";
+const $ = selector => document.querySelector(selector);
 
 const state = {
   library: [],
   favorites: [],
   history: [],
-  currentMedia: null
+  currentMedia: null,
+  connected: false,
+  folderId: null,
+  metadataId: null
 };
 
 let accessToken = null;
 let tokenClient = null;
-let driveFolderId = null;
-let dataFileId = null;
-let pendingFiles = [];
 let objectUrls = [];
-let connected = false;
-let savingMetadata = false;
-let metadataSaveQueued = false;
 
-// --------------------------------------------------
-// INTERFACE DE CONEXÃO
-// --------------------------------------------------
+/* =====================================================
+   MENSAGENS
+   ===================================================== */
 
-const connectionArea = document.createElement("div");
+function showMessage(message) {
+  let box = $("#hubMessage");
 
-connectionArea.id = "driveConnection";
-connectionArea.style.cssText = `
-  display:flex;
-  align-items:center;
-  gap:10px;
-  flex-wrap:wrap;
-  margin:12px 0;
-`;
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "hubMessage";
+    box.style.cssText = `
+      position:fixed;
+      bottom:20px;
+      right:20px;
+      z-index:9999;
+      background:#142D4E;
+      color:white;
+      padding:14px 20px;
+      border-radius:10px;
+      box-shadow:0 5px 20px #0008;
+      max-width:320px;
+    `;
+    document.body.appendChild(box);
+  }
 
-connectionArea.innerHTML = `
-  <button id="connectDriveButton" class="primary-button">
-    ☁ Conectar Google Drive
-  </button>
-  <span id="driveStatus" aria-live="polite">
-    Drive não conectado
-  </span>
-`;
+  box.textContent = message;
+  box.style.display = "block";
 
-const topbar = $(".topbar");
-
-if (topbar) {
-  topbar.insertAdjacentElement("afterend", connectionArea);
+  clearTimeout(box.timer);
+  box.timer = setTimeout(() => {
+    box.style.display = "none";
+  }, 5000);
 }
 
-function setStatus(message) {
-  const status = $("#driveStatus");
-  if (status) status.textContent = message;
-}
+/* =====================================================
+   GOOGLE DRIVE
+   ===================================================== */
 
-function setConnectButton(text, disabled = false) {
-  const button = $("#connectDriveButton");
+async function driveRequest(url, options = {}) {
+  if (!accessToken) {
+    throw new Error("Conecte o Google Drive primeiro.");
+  }
 
-  if (!button) return;
+  const response = await fetch(url, {
+    ...options,
+    headers: {
+      Authorization: "Bearer " + accessToken,
+      ...(options.headers || {})
+    }
+  });
 
-  button.textContent = text;
-  button.disabled = disabled;
-}
-
-function showError(message) {
-  console.error(message);
-  setStatus(message);
-}
-
-// --------------------------------------------------
-// GOOGLE DRIVE - AUTENTICAÇÃO
-// --------------------------------------------------
-
-function connectDrive() {
-  if (!window.google?.accounts?.oauth2) {
-    alert(
-      "O sistema de autorização do Google ainda está carregando. " +
-      "Aguarde alguns segundos e tente novamente."
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(
+      "Erro no Google Drive: " +
+      response.status + " " + errorText
     );
+  }
+
+  return response;
+}
+
+async function findDriveFolder() {
+  const query = encodeURIComponent(
+    "name='HUB PLAY' and mimeType='application/vnd.google-apps.folder' and trashed=false"
+  );
+
+  const response = await driveRequest(
+    "https://www.googleapis.com/drive/v3/files?q=" +
+    query +
+    "&fields=files(id,name)"
+  );
+
+  const data = await response.json();
+
+  if (data.files && data.files.length) {
+    return data.files[0].id;
+  }
+
+  const createResponse = await driveRequest(
+    "https://www.googleapis.com/drive/v3/files",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        name: "HUB PLAY",
+        mimeType: "application/vnd.google-apps.folder"
+      })
+    }
+  );
+
+  const folder = await createResponse.json();
+  return folder.id;
+}
+
+async function findMetadataFile() {
+  const query = encodeURIComponent(
+    "name='hub-play-data.json' and '" +
+    state.folderId +
+    "' in parents and trashed=false"
+  );
+
+  const response = await driveRequest(
+    "https://www.googleapis.com/drive/v3/files?q=" +
+    query +
+    "&fields=files(id,name)"
+  );
+
+  const data = await response.json();
+
+  return data.files && data.files.length
+    ? data.files[0].id
+    : null;
+}
+
+/* =====================================================
+   ENVIO RESUMÍVEL DE ARQUIVOS
+   ===================================================== */
+
+async function uploadFileToDrive(file) {
+  if (!accessToken || !state.folderId) {
+    throw new Error("Conecte o Google Drive antes de enviar.");
+  }
+
+  const mimeType = file.type || "application/octet-stream";
+
+  const metadata = {
+    name: file.name,
+    mimeType: mimeType,
+    parents: [state.folderId]
+  };
+
+  // Inicia o envio e recebe o endereço no cabeçalho Location.
+  const startResponse = await fetch(
+    "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size,createdTime",
+    {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + accessToken,
+        "Content-Type": "application/json; charset=UTF-8",
+        "X-Upload-Content-Type": mimeType,
+        "X-Upload-Content-Length": String(file.size)
+      },
+      body: JSON.stringify(metadata)
+    }
+  );
+
+  if (!startResponse.ok) {
+    throw new Error("Não foi possível iniciar o envio.");
+  }
+
+  const uploadUrl = startResponse.headers.get("Location");
+
+  if (!uploadUrl) {
+    throw new Error("O Google não retornou o endereço de envio.");
+  }
+
+  const uploadResponse = await fetch(uploadUrl, {
+    method: "PUT",
+    headers: {
+      "Content-Type": mimeType
+    },
+    body: file
+  });
+
+  if (!uploadResponse.ok) {
+    throw new Error("Falha ao enviar " + file.name);
+  }
+
+  return await uploadResponse.json();
+}
+
+/* =====================================================
+   LISTAR ARQUIVOS DO DRIVE
+   ===================================================== */
+
+async function listDriveFiles() {
+  const query = encodeURIComponent(
+    "'" + state.folderId + "' in parents and trashed=false"
+  );
+
+  let pageToken = "";
+  const files = [];
+
+  do {
+    let url =
+      "https://www.googleapis.com/drive/v3/files?q=" +
+      query +
+      "&pageSize=100" +
+      "&fields=nextPageToken,files(id,name,mimeType,size,createdTime)";
+
+    if (pageToken) {
+      url += "&pageToken=" + encodeURIComponent(pageToken);
+    }
+
+    const response = await driveRequest(url);
+    const data = await response.json();
+
+    files.push(...(data.files || []));
+    pageToken = data.nextPageToken || "";
+
+  } while (pageToken);
+
+  return files.filter(file =>
+    file.mimeType.startsWith("video/") ||
+    file.mimeType.startsWith("audio/")
+  );
+}
+
+async function loadDriveLibrary() {
+  const files = await listDriveFiles();
+
+  state.library = files.map(file => ({
+    id: file.id,
+    driveId: file.id,
+    name: file.name,
+    type: file.mimeType.startsWith("video/")
+      ? "video"
+      : "audio",
+    mimeType: file.mimeType,
+    size: Number(file.size || 0),
+    date: file.createdTime,
+    remote: true
+  }));
+
+  renderLibrary();
+}
+
+/* =====================================================
+   BAIXAR ARQUIVO DO DRIVE PARA REPRODUÇÃO
+   ===================================================== */
+
+async function getDriveMediaUrl(media) {
+  const response = await driveRequest(
+    "https://www.googleapis.com/drive/v3/files/" +
+    encodeURIComponent(media.driveId) +
+    "?alt=media"
+  );
+
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+
+  objectUrls.push(url);
+
+  return url;
+}
+
+/* =====================================================
+   FAVORITOS E HISTÓRICO NA NUVEM
+   ===================================================== */
+
+async function saveCloudData() {
+  if (!accessToken || !state.folderId) return;
+
+  const content = JSON.stringify({
+    favorites: state.favorites,
+    history: state.history
+  });
+
+  const metadata = {
+    name: "hub-play-data.json",
+    mimeType: "application/json",
+    parents: [state.folderId]
+  };
+
+  const boundary = "hubplayboundary";
+
+  const body =
+    "--" + boundary + "\r\n" +
+    "Content-Type: application/json; charset=UTF-8\r\n\r\n" +
+    JSON.stringify(metadata) + "\r\n" +
+    "--" + boundary + "\r\n" +
+    "Content-Type: application/json\r\n\r\n" +
+    content + "\r\n" +
+    "--" + boundary + "--";
+
+  const url = state.metadataId
+    ? "https://www.googleapis.com/upload/drive/v3/files/" +
+      state.metadataId + "?uploadType=multipart"
+    : "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart";
+
+  const response = await driveRequest(url, {
+    method: state.metadataId ? "PATCH" : "POST",
+    headers: {
+      "Content-Type": "multipart/related; boundary=" + boundary
+    },
+    body
+  });
+
+  const result = await response.json();
+
+  state.metadataId = result.id;
+}
+
+async function loadCloudData() {
+  state.metadataId = await findMetadataFile();
+
+  if (!state.metadataId) return;
+
+  const response = await driveRequest(
+    "https://www.googleapis.com/drive/v3/files/" +
+    state.metadataId +
+    "?alt=media"
+  );
+
+  const data = await response.json();
+
+  state.favorites = data.favorites || [];
+  state.history = data.history || [];
+
+  renderHistory();
+  renderFavorites();
+}
+
+/* =====================================================
+   CONEXÃO GOOGLE
+   ===================================================== */
+
+function createConnectionButton() {
+  let area = $("#driveConnection");
+
+  if (!area) {
+    area = document.createElement("div");
+    area.id = "driveConnection";
+    area.style.cssText = `
+      margin:20px 0;
+      padding:16px;
+      background:#121e32;
+      border:1px solid #294362;
+      border-radius:12px;
+      color:white;
+    `;
+
+    const settings = $("#configuracoes");
+
+    if (settings) {
+      settings.appendChild(area);
+    } else {
+      document.body.appendChild(area);
+    }
+  }
+
+  area.innerHTML = `
+    <h3>☁️ Sincronização Google Drive</h3>
+    <p id="driveStatus">
+      Google Drive não conectado.
+    </p>
+    <button id="connectDriveButton" class="primary-button">
+      Conectar Google Drive
+    </button>
+  `;
+
+  $("#connectDriveButton").addEventListener(
+    "click",
+    connectGoogleDrive
+  );
+}
+
+function connectGoogleDrive() {
+  if (!window.google || !google.accounts || !google.accounts.oauth2) {
+    showMessage("Aguarde o carregamento do Google e tente novamente.");
     return;
   }
 
@@ -94,429 +399,60 @@ function connectDrive() {
 
       callback: async response => {
         if (response.error) {
-          showError("Não foi possível autorizar o Google Drive.");
-          setConnectButton("☁ Conectar Google Drive");
+          showMessage("Não foi possível conectar ao Google Drive.");
           return;
         }
 
         accessToken = response.access_token;
-        connected = true;
-
-        setStatus("Conectando à biblioteca...");
-        setConnectButton("Conectado ao Google Drive", true);
 
         try {
-          await initializeDrive();
+          state.folderId = await findDriveFolder();
 
-          setStatus(
-            "Drive conectado. Confira se escolheu pedrocabertoli@gmail.com."
-          );
+          state.connected = true;
 
-          setConnectButton("✓ Google Drive conectado", true);
+          $("#driveStatus").textContent =
+            "Google Drive conectado!";
 
-          if (pendingFiles.length) {
-            const files = [...pendingFiles];
-            pendingFiles = [];
+          $("#connectDriveButton").textContent =
+            "Atualizar conexão";
 
-            await uploadFiles(files);
-          }
+          await loadCloudData();
+          await loadDriveLibrary();
+
+          showMessage("HUB PLAY sincronizado com o Google Drive!");
+
         } catch (error) {
           console.error(error);
-
-          accessToken = null;
-          connected = false;
-
-          setStatus("Erro ao acessar o Drive: " + error.message);
-          setConnectButton("☁ Tentar conectar novamente");
+          showMessage(error.message);
         }
       }
     });
   }
 
   tokenClient.requestAccessToken({
-    prompt: "select_account"
+    prompt: "consent"
   });
 }
 
-$("#connectDriveButton").addEventListener("click", connectDrive);
+/* =====================================================
+   SALVAR LOCALMENTE
+   ===================================================== */
 
-// --------------------------------------------------
-// GOOGLE DRIVE - REQUISIÇÕES
-// --------------------------------------------------
-
-async function driveRequest(url, options = {}) {
-  if (!accessToken) {
-    throw new Error("Conecte sua conta Google primeiro.");
-  }
-
-  const headers = new Headers(options.headers || {});
-  headers.set("Authorization", "Bearer " + accessToken);
-
-  const response = await fetch(url, {
-    ...options,
-    headers
-  });
-
-  if (!response.ok) {
-    let detail = "";
-
-    try {
-      const data = await response.json();
-      detail = data.error?.message || "";
-    } catch {
-      detail = "";
-    }
-
-    if (response.status === 401) {
-      accessToken = null;
-      connected = false;
-      setStatus("Autorização expirada. Conecte novamente.");
-      setConnectButton("☁ Conectar Google Drive");
-    }
-
-    throw new Error(
-      detail || `Erro do Google Drive (${response.status}).`
-    );
-  }
-
-  if (response.status === 204) return null;
-
-  const contentType = response.headers.get("content-type") || "";
-
-  if (contentType.includes("application/json")) {
-    return response.json();
-  }
-
-  return response;
-}
-
-async function listDriveFiles(query) {
-  const params = new URLSearchParams({
-    q: query,
-    fields: "files(id,name,mimeType,size,createdTime,modifiedTime)",
-    pageSize: "100",
-    spaces: "drive"
-  });
-
-  const result = await driveRequest(
-    "https://www.googleapis.com/drive/v3/files?" + params
-  );
-
-  return result.files || [];
-}
-
-// --------------------------------------------------
-// PASTA HUB PLAY
-// --------------------------------------------------
-
-async function getOrCreateFolder() {
-  const query =
-    "name='" + FOLDER_NAME + "' and " +
-    "mimeType='application/vnd.google-apps.folder' and " +
-    "trashed=false";
-
-  const folders = await listDriveFiles(query);
-
-  if (folders.length) {
-    driveFolderId = folders[0].id;
-    return;
-  }
-
-  const folder = await driveRequest(
-    "https://www.googleapis.com/drive/v3/files",
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        name: FOLDER_NAME,
-        mimeType: "application/vnd.google-apps.folder"
+function saveData() {
+  try {
+    localStorage.setItem(
+      "hubPlayData",
+      JSON.stringify({
+        favorites: state.favorites,
+        history: state.history
       })
-    }
-  );
-
-  driveFolderId = folder.id;
-}
-
-// --------------------------------------------------
-// METADADOS DA BIBLIOTECA
-// --------------------------------------------------
-
-function getMetadataObject() {
-  return {
-    version: 1,
-    updatedAt: new Date().toISOString(),
-    favorites: state.favorites,
-    history: state.history
-  };
-}
-
-async function getOrCreateMetadataFile() {
-  const query =
-    "'" + driveFolderId + "' in parents and " +
-    "name='" + DATA_FILE_NAME + "' and trashed=false";
-
-  const files = await listDriveFiles(query);
-
-  if (files.length) {
-    dataFileId = files[0].id;
-    return;
-  }
-
-  const metadata = {
-    name: DATA_FILE_NAME,
-    mimeType: "application/json",
-    parents: [driveFolderId]
-  };
-
-  const boundary = "hub_play_boundary";
-
-  const body = new Blob([
-    `--${boundary}\r\n`,
-    "Content-Type: application/json; charset=UTF-8\r\n\r\n",
-    JSON.stringify(metadata),
-    `\r\n--${boundary}\r\n`,
-    "Content-Type: application/json\r\n\r\n",
-    JSON.stringify(getMetadataObject()),
-    `\r\n--${boundary}--`
-  ], {
-    type: "multipart/related; boundary=" + boundary
-  });
-
-  const created = await driveRequest(
-    "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id",
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "multipart/related; boundary=" + boundary
-      },
-      body
-    }
-  );
-
-  dataFileId = created.id;
-}
-
-async function loadRemoteMetadata() {
-  if (!dataFileId) return;
-
-  const response = await driveRequest(
-    `https://www.googleapis.com/drive/v3/files/${dataFileId}?alt=media`
-  );
-
-  const metadata = await response.json();
-
-  state.favorites = Array.isArray(metadata.favorites)
-    ? metadata.favorites
-    : [];
-
-  state.history = Array.isArray(metadata.history)
-    ? metadata.history
-    : [];
-}
-
-async function saveRemoteMetadata() {
-  if (!connected || !dataFileId) return;
-
-  if (savingMetadata) {
-    metadataSaveQueued = true;
-    return;
-  }
-
-  savingMetadata = true;
-
-  try {
-    do {
-      metadataSaveQueued = false;
-
-      const data = JSON.stringify(getMetadataObject());
-
-      await driveRequest(
-        `https://www.googleapis.com/upload/drive/v3/files/${dataFileId}?uploadType=media`,
-        {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json"
-          },
-          body: data
-        }
-      );
-    } while (metadataSaveQueued);
-
+    );
   } catch (error) {
-    console.error("Erro ao sincronizar dados:", error);
-    setStatus("Não foi possível sincronizar favoritos e histórico.");
-  } finally {
-    savingMetadata = false;
+    console.warn("Erro ao salvar dados locais.", error);
   }
 }
 
-// --------------------------------------------------
-// CARREGAR A BIBLIOTECA DO DRIVE
-// --------------------------------------------------
-
-async function loadRemoteLibrary() {
-  const query =
-    "'" + driveFolderId + "' in parents and trashed=false";
-
-  const files = await listDriveFiles(query);
-
-  state.library = files
-    .filter(file => file.name !== DATA_FILE_NAME)
-    .filter(file =>
-      file.mimeType.startsWith("video/") ||
-      file.mimeType.startsWith("audio/")
-    )
-    .map(file => ({
-      id: file.id,
-      driveId: file.id,
-      name: file.name,
-      type: file.mimeType.startsWith("video/") ? "video" : "audio",
-      mimeType: file.mimeType,
-      size: Number(file.size || 0),
-      date: file.createdTime || file.modifiedTime
-    }));
-
-  renderLibrary();
-  renderFavorites();
-  renderHistory();
-  renderDownloads();
-}
-
-async function initializeDrive() {
-  await getOrCreateFolder();
-  await getOrCreateMetadataFile();
-  await loadRemoteMetadata();
-  await loadRemoteLibrary();
-
-  saveLocalData();
-}
-
-// --------------------------------------------------
-// UPLOAD AUTOMÁTICO PARA O DRIVE
-// --------------------------------------------------
-
-async function uploadFileToDrive(file) {
-  const mimeType = file.type ||
-    (file.name.toLowerCase().endsWith(".mp3")
-      ? "audio/mpeg"
-      : "application/octet-stream");
-
-  const metadata = {
-    name: file.name,
-    mimeType,
-    parents: [driveFolderId]
-  };
-
-  // Inicia o upload resumível.
-  const start = await driveRequest(
-    "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size,createdTime",
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json; charset=UTF-8",
-        "X-Upload-Content-Type": mimeType,
-        "X-Upload-Content-Length": String(file.size)
-      },
-      body: JSON.stringify(metadata)
-    }
-  );
-
-  const uploadUrl = start.headers.get("Location");
-
-  if (!uploadUrl) {
-    throw new Error("O Google não retornou o endereço do upload.");
-  }
-
-  // Envia o conteúdo do arquivo.
-  const result = await fetch(uploadUrl, {
-    method: "PUT",
-    headers: {
-      "Content-Type": mimeType
-    },
-    body: file
-  });
-
-  if (!result.ok) {
-    throw new Error("Falha ao enviar o arquivo: " + file.name);
-  }
-
-  const uploaded = await result.json();
-
-  return {
-    id: uploaded.id,
-    driveId: uploaded.id,
-    name: uploaded.name,
-    type: mimeType.startsWith("video/") ? "video" : "audio",
-    mimeType,
-    size: Number(uploaded.size || file.size),
-    date: uploaded.createdTime || new Date().toISOString()
-  };
-}
-
-async function uploadFiles(files) {
-  if (!connected || !driveFolderId) {
-    pendingFiles.push(...files);
-    connectDrive();
-    return;
-  }
-
-  for (const file of files) {
-    const validType =
-      file.type.startsWith("video/") ||
-      file.type.startsWith("audio/");
-
-    if (!validType) {
-      alert("Arquivo ignorado: " + file.name);
-      continue;
-    }
-
-    try {
-      setStatus("Enviando: " + file.name);
-
-      const media = await uploadFileToDrive(file);
-
-      state.library.push(media);
-
-      renderLibrary();
-      renderDownloads();
-
-      setStatus("Enviado ao Google Drive: " + file.name);
-
-      await saveRemoteMetadata();
-
-    } catch (error) {
-      console.error(error);
-
-      setStatus("Erro ao enviar " + file.name + ": " + error.message);
-
-      alert(
-        "Não foi possível enviar " + file.name +
-        "\n\n" + error.message
-      );
-    }
-  }
-
-  saveLocalData();
-}
-
-// --------------------------------------------------
-// ARMAZENAMENTO LOCAL DE APOIO
-// --------------------------------------------------
-
-function saveLocalData() {
-  try {
-    localStorage.setItem("hubPlayData", JSON.stringify({
-      favorites: state.favorites,
-      history: state.history
-    }));
-  } catch (error) {
-    console.warn("Não foi possível salvar os dados locais.", error);
-  }
-}
-
-function loadLocalData() {
+function loadData() {
   try {
     const saved = JSON.parse(
       localStorage.getItem("hubPlayData") || "{}"
@@ -526,37 +462,102 @@ function loadLocalData() {
     state.history = saved.history || [];
 
   } catch (error) {
-    console.warn("Não foi possível recuperar os dados locais.", error);
+    console.warn("Não foi possível recuperar os dados.");
   }
 }
 
-// --------------------------------------------------
-// NAVEGAÇÃO
-// --------------------------------------------------
+/* =====================================================
+   NAVEGAÇÃO
+   ===================================================== */
 
 function navigate(page) {
   document.querySelectorAll(".page").forEach(section => {
-    section.classList.toggle("active", section.id === page);
+    section.classList.toggle(
+      "active",
+      section.id === page
+    );
   });
 
   document.querySelectorAll(".nav-item").forEach(button => {
-    button.classList.toggle("active", button.dataset.page === page);
+    button.classList.toggle(
+      "active",
+      button.dataset.page === page
+    );
   });
 
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  window.scrollTo({
+    top: 0,
+    behavior: "smooth"
+  });
 }
 
 document.querySelectorAll("[data-page]").forEach(button => {
-  button.addEventListener("click", () => navigate(button.dataset.page));
+  button.addEventListener("click", () => {
+    navigate(button.dataset.page);
+  });
 });
 
 document.querySelectorAll("[data-go]").forEach(button => {
-  button.addEventListener("click", () => navigate(button.dataset.go));
+  button.addEventListener("click", () => {
+    navigate(button.dataset.go);
+  });
 });
 
-// --------------------------------------------------
-// SELEÇÃO DE ARQUIVOS
-// --------------------------------------------------
+/* =====================================================
+   ADICIONAR ARQUIVOS
+   ===================================================== */
+
+async function addFile(file) {
+  if (!file) return;
+
+  const isVideo = file.type.startsWith("video/");
+  const isAudio = file.type.startsWith("audio/");
+
+  if (!isVideo && !isAudio) {
+    showMessage("Selecione um vídeo ou áudio.");
+    return;
+  }
+
+  if (!state.connected) {
+    showMessage("Conecte o Google Drive antes de adicionar arquivos.");
+    return;
+  }
+
+  showMessage("Enviando " + file.name + " para o Google Drive...");
+
+  try {
+    const uploaded = await uploadFileToDrive(file);
+
+    const media = {
+      id: uploaded.id,
+      driveId: uploaded.id,
+      name: uploaded.name,
+      type: isVideo ? "video" : "audio",
+      mimeType: file.type,
+      size: file.size,
+      date: uploaded.createdTime || new Date().toISOString(),
+      remote: true
+    };
+
+    state.library.push(media);
+
+    renderLibrary();
+
+    showMessage("Arquivo enviado ao Google Drive!");
+
+    await saveCloudData();
+
+    await playMedia(media);
+
+  } catch (error) {
+    console.error(error);
+    showMessage(error.message);
+  }
+}
+
+/* =====================================================
+   SELETORES DE ARQUIVOS
+   ===================================================== */
 
 function createFileInput(type) {
   const input = document.createElement("input");
@@ -567,10 +568,10 @@ function createFileInput(type) {
   input.hidden = true;
 
   input.addEventListener("change", async () => {
-    const files = Array.from(input.files || []);
+    const files = Array.from(input.files);
 
-    if (files.length) {
-      await uploadFiles(files);
+    for (const file of files) {
+      await addFile(file);
     }
 
     input.value = "";
@@ -584,13 +585,21 @@ function createFileInput(type) {
 const videoInput = createFileInput("video");
 const audioInput = createFileInput("audio");
 
+/* =====================================================
+   BOTÕES DE IMPORTAÇÃO
+   ===================================================== */
+
 function addImportButton(section, type) {
+  if (!section) return;
+
   const heading = section.querySelector("h1");
+
   if (!heading) return;
 
   const button = document.createElement("button");
 
   button.className = "primary-button";
+
   button.textContent = type === "video"
     ? "+ Adicionar vídeos"
     : "+ Adicionar músicas";
@@ -607,9 +616,9 @@ function addImportButton(section, type) {
 addImportButton($("#videos"), "video");
 addImportButton($("#musicas"), "audio");
 
-// --------------------------------------------------
-// PLAYER
-// --------------------------------------------------
+/* =====================================================
+   PLAYER
+   ===================================================== */
 
 const player = document.createElement("div");
 
@@ -641,36 +650,19 @@ document.body.appendChild(player);
 $("#closePlayer").addEventListener("click", () => {
   $("#playerScreen").innerHTML = "";
   player.style.display = "none";
-  state.currentMedia = null;
 });
 
 async function playMedia(media) {
   try {
+    state.currentMedia = media;
+
     $("#playerTitle").textContent = media.name;
     $("#playerScreen").innerHTML = "";
 
     let mediaUrl = media.url;
 
-    if (media.driveId) {
-      if (!accessToken) {
-        alert("Conecte o Google Drive para reproduzir este arquivo.");
-        return;
-      }
-
-      setStatus("Carregando mídia...");
-
-      const response = await driveRequest(
-        `https://www.googleapis.com/drive/v3/files/${media.driveId}?alt=media`
-      );
-
-      const blob = await response.blob();
-
-      mediaUrl = URL.createObjectURL(blob);
-      objectUrls.push(mediaUrl);
-    }
-
-    if (!mediaUrl) {
-      throw new Error("Não foi possível localizar o arquivo.");
+    if (media.remote && media.driveId) {
+      mediaUrl = await getDriveMediaUrl(media);
     }
 
     const element = document.createElement(
@@ -687,89 +679,41 @@ async function playMedia(media) {
 
     player.style.display = "block";
 
-    state.currentMedia = media;
-
     state.history = [
       {
         id: media.id,
-        driveId: media.driveId || media.id,
         name: media.name,
         type: media.type
       },
       ...state.history.filter(item => item.id !== media.id)
-    ].slice(0, 100);
+    ];
 
-    saveLocalData();
+    saveData();
     renderHistory();
 
-    if (connected) {
-      await saveRemoteMetadata();
+    if (state.connected) {
+      saveCloudData().catch(console.error);
     }
-
-    setStatus("Reproduzindo: " + media.name);
 
   } catch (error) {
     console.error(error);
-    alert("Erro ao reproduzir: " + error.message);
+    showMessage("Não foi possível reproduzir este arquivo.");
   }
 }
 
-// --------------------------------------------------
-// FAVORITOS
-// --------------------------------------------------
-
-async function toggleFavorite(media) {
-  const id = media.driveId || media.id;
-
-  const exists = state.favorites.some(item =>
-    (item.driveId || item.id) === id
-  );
-
-  if (exists) {
-    state.favorites = state.favorites.filter(item =>
-      (item.driveId || item.id) !== id
-    );
-  } else {
-    state.favorites.push({
-      id,
-      driveId: id,
-      name: media.name,
-      type: media.type
-    });
-  }
-
-  saveLocalData();
-  renderLibrary();
-  renderFavorites();
-
-  if (connected) {
-    await saveRemoteMetadata();
-  }
-}
-
-// --------------------------------------------------
-// EXIBIR BIBLIOTECA
-// --------------------------------------------------
+/* =====================================================
+   EXIBIR BIBLIOTECA
+   ===================================================== */
 
 function renderLibrary() {
   ["videos", "musicas"].forEach(type => {
     const section = $("#" + type);
+
     if (!section) return;
 
     const oldList = section.querySelector(".media-list");
+
     if (oldList) oldList.remove();
-
-    const empty = section.querySelector(".empty-state");
-
-    const items = state.library.filter(item =>
-      type === "videos"
-        ? item.type === "video"
-        : item.type === "audio"
-    );
-
-    if (empty) {
-      empty.style.display = items.length ? "none" : "block";
-    }
 
     const list = document.createElement("div");
 
@@ -778,30 +722,39 @@ function renderLibrary() {
     list.style.cssText =
       "display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:15px";
 
+    const items = state.library.filter(item =>
+      type === "videos"
+        ? item.type === "video"
+        : item.type === "audio"
+    );
+
     items.forEach(media => {
       const card = document.createElement("div");
+
       card.className = "quick-card";
 
       const title = document.createElement("span");
       title.textContent = media.name;
 
       const play = document.createElement("button");
+
       play.className = "primary-button";
       play.textContent = "▶ Reproduzir";
+
       play.addEventListener("click", () => playMedia(media));
 
       const favorite = document.createElement("button");
+
       favorite.className = "primary-button";
+      favorite.textContent = state.favorites.some(
+        item => item.id === media.id
+      ) ? "★ Favorito" : "☆ Favoritar";
 
-      const isFavorite = state.favorites.some(item =>
-        (item.driveId || item.id) === (media.driveId || media.id)
-      );
+      favorite.style.marginLeft = "5px";
 
-      favorite.textContent = isFavorite
-        ? "★ Remover favorito"
-        : "☆ Favoritar";
-
-      favorite.addEventListener("click", () => toggleFavorite(media));
+      favorite.addEventListener("click", () => {
+        toggleFavorite(media);
+      });
 
       card.append(title, play, favorite);
       list.appendChild(card);
@@ -811,15 +764,49 @@ function renderLibrary() {
   });
 }
 
-// --------------------------------------------------
-// FAVORITOS NA TELA
-// --------------------------------------------------
+/* =====================================================
+   FAVORITOS
+   ===================================================== */
+
+function toggleFavorite(media) {
+  const exists = state.favorites.some(
+    item => item.id === media.id
+  );
+
+  if (exists) {
+    state.favorites = state.favorites.filter(
+      item => item.id !== media.id
+    );
+  } else {
+    state.favorites.push({
+      id: media.id,
+      name: media.name,
+      type: media.type
+    });
+  }
+
+  saveData();
+  renderFavorites();
+  renderLibrary();
+
+  if (state.connected) {
+    saveCloudData().catch(console.error);
+  }
+}
 
 function renderFavorites() {
   const section = $("#favoritos");
+
   if (!section) return;
 
   const empty = section.querySelector(".empty-state");
+
+  if (!state.favorites.length) {
+    if (empty) empty.style.display = "block";
+    return;
+  }
+
+  if (empty) empty.style.display = "none";
 
   let list = section.querySelector(".favorite-list");
 
@@ -831,47 +818,30 @@ function renderFavorites() {
 
   list.innerHTML = "";
 
-  if (!state.favorites.length) {
+  state.favorites.forEach(item => {
+    const row = document.createElement("p");
+    row.textContent = "⭐ " + item.name;
+    list.appendChild(row);
+  });
+}
+
+/* =====================================================
+   HISTÓRICO
+   ===================================================== */
+
+function renderHistory() {
+  const section = $("#historico");
+
+  if (!section) return;
+
+  const empty = section.querySelector(".empty-state");
+
+  if (!state.history.length) {
     if (empty) empty.style.display = "block";
     return;
   }
 
   if (empty) empty.style.display = "none";
-
-  state.favorites.forEach(item => {
-    const row = document.createElement("div");
-    row.style.margin = "12px 0";
-
-    const title = document.createElement("span");
-    title.textContent = "⭐ " + item.name + " ";
-
-    const play = document.createElement("button");
-    play.className = "primary-button";
-    play.textContent = "▶ Reproduzir";
-
-    play.addEventListener("click", () => {
-      const media = state.library.find(file =>
-        file.id === item.id ||
-        file.driveId === item.driveId
-      );
-
-      if (media) playMedia(media);
-    });
-
-    row.append(title, play);
-    list.appendChild(row);
-  });
-}
-
-// --------------------------------------------------
-// HISTÓRICO
-// --------------------------------------------------
-
-function renderHistory() {
-  const section = $("#historico");
-  if (!section) return;
-
-  const empty = section.querySelector(".empty-state");
 
   let list = section.querySelector(".history-list");
 
@@ -883,13 +853,6 @@ function renderHistory() {
 
   list.innerHTML = "";
 
-  if (!state.history.length) {
-    if (empty) empty.style.display = "block";
-    return;
-  }
-
-  if (empty) empty.style.display = "none";
-
   state.history.forEach(item => {
     const row = document.createElement("p");
     row.textContent = "▶ " + item.name;
@@ -897,43 +860,9 @@ function renderHistory() {
   });
 }
 
-// --------------------------------------------------
-// TELA DE DOWNLOADS
-// --------------------------------------------------
-
-function renderDownloads() {
-  const section = $("#downloads");
-  if (!section) return;
-
-  const empty = section.querySelector(".empty-state");
-
-  let list = section.querySelector(".download-list");
-
-  if (!list) {
-    list = document.createElement("div");
-    list.className = "download-list";
-    section.appendChild(list);
-  }
-
-  list.innerHTML = "";
-
-  if (!state.library.length) {
-    if (empty) empty.style.display = "block";
-    return;
-  }
-
-  if (empty) empty.style.display = "none";
-
-  state.library.forEach(item => {
-    const row = document.createElement("p");
-    row.textContent = "📁 " + item.name;
-    list.appendChild(row);
-  });
-}
-
-// --------------------------------------------------
-// ANÁLISE DE LINKS
-// --------------------------------------------------
+/* =====================================================
+   ANÁLISE DE LINKS
+   ===================================================== */
 
 $("#analyzeButton").addEventListener("click", () => {
   const url = $("#mediaUrl").value.trim();
@@ -961,9 +890,12 @@ $("#analyzeButton").addEventListener("click", () => {
   }
 
   const isDirectMedia =
-    /\.(mp4|webm|ogg|mp3|wav|m4a|aac)(?:$|[?#])/i.test(parsed.pathname);
+    /\.(mp4|webm|ogg|mp3|wav|m4a|aac)(?:$|[?#])/i.test(
+      parsed.pathname
+    );
 
   const message = document.createElement("p");
+
   message.style.marginTop = "18px";
 
   if (isDirectMedia) {
@@ -971,13 +903,14 @@ $("#analyzeButton").addEventListener("click", () => {
       "Link de mídia direta identificado. Confira a prévia antes de continuar.";
 
     const button = document.createElement("button");
+
     button.className = "primary-button";
     button.textContent = "▶ Ver prévia";
 
     button.addEventListener("click", () => {
-      const type = /\.(mp3|wav|m4a|aac|ogg)$/i.test(parsed.pathname)
-        ? "audio"
-        : "video";
+      const type = /\.(mp3|wav|m4a|aac|ogg)$/i.test(
+        parsed.pathname
+      ) ? "audio" : "video";
 
       playMedia({
         id: crypto.randomUUID(),
@@ -991,41 +924,46 @@ $("#analyzeButton").addEventListener("click", () => {
 
   } else {
     message.textContent =
-      "Esse endereço não é um arquivo de mídia direto. " +
-      "Para vídeos de plataformas como YouTube, TikTok e Instagram, " +
-      "precisamos integrar formas de acesso e reprodução autorizadas " +
-      "por cada plataforma. Não é possível baixar automaticamente qualquer link.";
+      "Esse endereço não é um arquivo de mídia direta. Para vídeos de plataformas como YouTube, TikTok e Instagram, precisamos integrar formas de acesso e reprodução autorizadas por cada plataforma. Não é possível baixar automaticamente qualquer link.";
 
     preview.appendChild(message);
   }
 });
 
-// --------------------------------------------------
-// BUSCA
-// --------------------------------------------------
+/* =====================================================
+   BUSCA
+   ===================================================== */
 
-$("#search").addEventListener("input", event => {
-  const term = event.target.value.toLowerCase().trim();
+const searchInput = $("#search");
 
-  if (!term) return;
+if (searchInput) {
+  searchInput.addEventListener("input", event => {
+    const term = event.target.value.toLowerCase();
 
-  const found = state.library.find(item =>
-    item.name.toLowerCase().includes(term)
-  );
+    if (!term) return;
 
-  if (found) {
-    navigate(found.type === "video" ? "videos" : "musicas");
-  }
-});
+    const found = state.library.filter(item =>
+      item.name.toLowerCase().includes(term)
+    );
 
-// --------------------------------------------------
-// INICIALIZAÇÃO
-// --------------------------------------------------
+    if (found.length) {
+      navigate(
+        found[0].type === "video" ? "videos" : "musicas"
+      );
+    }
+  });
+}
 
-loadLocalData();
+/* =====================================================
+   INICIALIZAÇÃO
+   ===================================================== */
+
+loadData();
+
+createConnectionButton();
+
 renderLibrary();
 renderHistory();
 renderFavorites();
-renderDownloads();
 
 console.log("HUB PLAY iniciado!");
